@@ -1,0 +1,187 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  build-and-release:
+    name: Build images & publish release
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract version
+        id: version
+        run: echo "VERSION=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push backend image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile.backend
+          push: true
+          platforms: linux/amd64,linux/arm64
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/quidfi-backend:${{ steps.version.outputs.VERSION }}
+            ghcr.io/${{ github.repository_owner }}/quidfi-backend:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build and push frontend image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile.frontend
+          push: true
+          platforms: linux/amd64,linux/arm64
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/quidfi-frontend:${{ steps.version.outputs.VERSION }}
+            ghcr.io/${{ github.repository_owner }}/quidfi-frontend:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Generate deployment bundle
+        env:
+          VERSION: ${{ steps.version.outputs.VERSION }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          mkdir -p dist
+
+          # docker-compose.yml with pre-built GHCR images (no build step needed)
+          cat > dist/docker-compose.yml <<EOF
+          services:
+            postgres:
+              image: postgres:16-alpine
+              restart: always
+              environment:
+                POSTGRES_USER: \${POSTGRES_USER:-quidfi}
+                POSTGRES_PASSWORD: \${POSTGRES_PASSWORD}
+                POSTGRES_DB: \${POSTGRES_DB:-quidfi}
+              volumes:
+                - postgres_data:/var/lib/postgresql/data
+              healthcheck:
+                test: ["CMD-SHELL", "pg_isready -U \${POSTGRES_USER:-quidfi}"]
+                interval: 5s
+                timeout: 5s
+                retries: 5
+
+            redis:
+              image: redis:7-alpine
+              restart: always
+              command: redis-server --requirepass \${REDIS_PASSWORD}
+              volumes:
+                - redis_data:/data
+              healthcheck:
+                test: ["CMD", "redis-cli", "-a", "\${REDIS_PASSWORD}", "ping"]
+                interval: 5s
+                timeout: 5s
+                retries: 5
+
+            backend:
+              image: ghcr.io/${OWNER}/quidfi-backend:${VERSION}
+              restart: always
+              environment:
+                DATABASE_URL: postgresql+asyncpg://\${POSTGRES_USER:-quidfi}:\${POSTGRES_PASSWORD}@postgres:5432/\${POSTGRES_DB:-quidfi}
+                DATABASE_URL_SYNC: postgresql+psycopg2://\${POSTGRES_USER:-quidfi}:\${POSTGRES_PASSWORD}@postgres:5432/\${POSTGRES_DB:-quidfi}
+                REDIS_URL: redis://:\${REDIS_PASSWORD}@redis:6379/0
+                SECRET_KEY: \${SECRET_KEY}
+                ENVIRONMENT: production
+                ALLOWED_ORIGINS: \${ALLOWED_ORIGINS:-http://localhost}
+                OLLAMA_URL: \${OLLAMA_URL:-http://ollama:11434}
+                OLLAMA_MODEL: \${OLLAMA_MODEL:-qwen2.5:7b}
+                SMTP_HOST: \${SMTP_HOST:-}
+                SMTP_PORT: \${SMTP_PORT:-587}
+                SMTP_USER: \${SMTP_USER:-}
+                SMTP_PASSWORD: \${SMTP_PASSWORD:-}
+                EMAIL_FROM: \${EMAIL_FROM:-noreply@quidfi.local}
+              depends_on:
+                postgres:
+                  condition: service_healthy
+                redis:
+                  condition: service_healthy
+
+            frontend:
+              image: ghcr.io/${OWNER}/quidfi-frontend:${VERSION}
+              restart: always
+              ports:
+                - "\${PORT:-80}:80"
+              depends_on:
+                - backend
+
+            ollama:
+              image: ollama/ollama:latest
+              restart: always
+              volumes:
+                - ollama_data:/root/.ollama
+
+          volumes:
+            postgres_data:
+            redis_data:
+            ollama_data:
+          EOF
+
+          cp .env.example dist/.env.example
+
+          cd dist
+          zip quidfi-${VERSION}-docker-compose.zip docker-compose.yml .env.example
+          cd ..
+
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Quidfi ${{ steps.version.outputs.VERSION }}
+          body: |
+            ## Quidfi ${{ steps.version.outputs.VERSION }}
+
+            A self-hosted personal finance platform. Import bank statements, auto-categorize transactions with local AI, track budgets, detect subscriptions, and set savings goals — all on your own infrastructure.
+
+            ### Quick start (Docker Compose)
+
+            ```bash
+            # Download the deployment bundle below, then:
+            cp .env.example .env
+            # Edit .env — set SECRET_KEY, POSTGRES_PASSWORD, REDIS_PASSWORD at minimum
+            docker compose up -d
+
+            # Pull the default AI model
+            docker compose exec ollama ollama pull qwen2.5:7b
+            ```
+
+            Open **http://localhost** — API docs at **http://localhost/api/docs**.
+
+            ### Docker images
+
+            ```
+            ghcr.io/${{ github.repository_owner }}/quidfi-backend:${{ steps.version.outputs.VERSION }}
+            ghcr.io/${{ github.repository_owner }}/quidfi-frontend:${{ steps.version.outputs.VERSION }}
+            ```
+
+            ### What's included in the bundle
+
+            - `docker-compose.yml` — pre-built images, no build step needed
+            - `.env.example` — all configuration options with defaults
+
+            ### Build from source
+
+            See the [README](https://github.com/${{ github.repository }}/blob/main/README.md) for Kubernetes deployment and development setup.
+          files: |
+            dist/quidfi-${{ steps.version.outputs.VERSION }}-docker-compose.zip
+          draft: false
+          prerelease: ${{ contains(steps.version.outputs.VERSION, '-') }}
