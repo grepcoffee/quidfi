@@ -1,0 +1,68 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: quidfi-worker
+  namespace: quidfi
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: quidfi-worker
+  template:
+    metadata:
+      labels:
+        app: quidfi-worker
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: worker
+          image: quidfi-backend:latest  # Same image as backend, different command
+          imagePullPolicy: IfNotPresent
+          command:
+            - /app/.venv/bin/celery
+            - -A
+            - quidfi.workers.celery_app:celery_app
+            - worker
+            - --loglevel=info
+            - --concurrency=2
+          envFrom:
+            - configMapRef:
+                name: quidfi-config
+          env:
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: quidfi-secrets
+                  key: POSTGRES_PASSWORD
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: quidfi-secrets
+                  key: REDIS_PASSWORD
+            - name: SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: quidfi-secrets
+                  key: SECRET_KEY
+            - name: DATABASE_URL
+              value: "postgresql+asyncpg://quidfi:$(POSTGRES_PASSWORD)@quidfi-postgres:5432/quidfi"
+            - name: DATABASE_URL_SYNC
+              value: "postgresql+psycopg2://quidfi:$(POSTGRES_PASSWORD)@quidfi-postgres:5432/quidfi"
+            - name: REDIS_URL
+              value: "redis://:$(REDIS_PASSWORD)@quidfi-redis:6379/0"
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi

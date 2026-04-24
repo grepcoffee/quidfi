@@ -1,0 +1,128 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: quidfi-backend
+  namespace: quidfi
+spec:
+  selector:
+    app: quidfi-backend
+  ports:
+    - name: http
+      port: 8000
+      targetPort: 8000
+  type: ClusterIP  # Internal only — frontend nginx proxies /api here
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: quidfi-backend
+  namespace: quidfi
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: quidfi-backend
+  template:
+    metadata:
+      labels:
+        app: quidfi-backend
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        # Run Alembic migrations before the server starts
+        - name: migrate
+          image: quidfi-backend:latest
+          imagePullPolicy: IfNotPresent
+          command: ["/app/.venv/bin/alembic", "upgrade", "head"]
+          envFrom:
+            - configMapRef:
+                name: quidfi-config
+          env:
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: quidfi-secrets
+                  key: POSTGRES_PASSWORD
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: quidfi-secrets
+                  key: REDIS_PASSWORD
+            - name: SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: quidfi-secrets
+                  key: SECRET_KEY
+            # Build connection URLs from the secret values above
+            - name: DATABASE_URL
+              value: "postgresql+asyncpg://quidfi:$(POSTGRES_PASSWORD)@quidfi-postgres:5432/quidfi"
+            - name: DATABASE_URL_SYNC
+              value: "postgresql+psycopg2://quidfi:$(POSTGRES_PASSWORD)@quidfi-postgres:5432/quidfi"
+            - name: REDIS_URL
+              value: "redis://:$(REDIS_PASSWORD)@quidfi-redis:6379/0"
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      containers:
+        - name: backend
+          image: quidfi-backend:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8000
+          envFrom:
+            - configMapRef:
+                name: quidfi-config
+          env:
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: quidfi-secrets
+                  key: POSTGRES_PASSWORD
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: quidfi-secrets
+                  key: REDIS_PASSWORD
+            - name: SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: quidfi-secrets
+                  key: SECRET_KEY
+            # Build connection URLs from the secret values above
+            - name: DATABASE_URL
+              value: "postgresql+asyncpg://quidfi:$(POSTGRES_PASSWORD)@quidfi-postgres:5432/quidfi"
+            - name: DATABASE_URL_SYNC
+              value: "postgresql+psycopg2://quidfi:$(POSTGRES_PASSWORD)@quidfi-postgres:5432/quidfi"
+            - name: REDIS_URL
+              value: "redis://:$(REDIS_PASSWORD)@quidfi-redis:6379/0"
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8000
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            timeoutSeconds: 5
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 200m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi

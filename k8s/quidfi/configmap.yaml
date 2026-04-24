@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: quidfi-config
+  namespace: quidfi
+data:
+  ENVIRONMENT: "production"
+  SESSION_COOKIE_NAME: "quidfi_session"
+  ALLOWED_ORIGINS: '["https://quidfi.foundryinitiative.com","http://localhost:5173"]'
+  OLLAMA_URL: "http://quidfi-ollama:11434"
+  OLLAMA_MODEL: "qwen2.5:7b"
+  # DATABASE_URL / DATABASE_URL_SYNC / REDIS_URL contain passwords so they are
+  # built in each pod spec's env: section using $(VAR) expansion, not here.

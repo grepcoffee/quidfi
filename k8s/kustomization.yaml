@@ -1,0 +1,14 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - namespace.yaml
+  - quidfi/configmap.yaml
+  - quidfi/postgres.yaml
+  - quidfi/redis.yaml
+  - quidfi/backend.yaml
+  - quidfi/worker.yaml
+  - quidfi/frontend.yaml
+  - cloudflared/configmap.yaml
+  - cloudflared/secret.yaml
+  - cloudflared/deployment.yaml

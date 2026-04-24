@@ -1,0 +1,127 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend:
+    name: Backend (lint + typecheck + test)
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: quidfi
+          POSTGRES_PASSWORD: quidfi
+          POSTGRES_DB: quidfi_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+        with:
+          version: "0.11.7"
+
+      - name: Set up Python
+        run: uv python install 3.12
+
+      - name: Install dependencies
+        working-directory: backend
+        run: uv sync --extra dev
+
+      - name: Ruff lint
+        working-directory: backend
+        run: uv run ruff check src/ tests/
+
+      - name: Ruff format check
+        working-directory: backend
+        run: uv run ruff format --check src/ tests/
+
+      - name: mypy
+        working-directory: backend
+        run: uv run mypy src/
+
+      - name: pytest
+        working-directory: backend
+        env:
+          PYTHONPATH: src
+          ENVIRONMENT: testing
+          DATABASE_URL: postgresql+asyncpg://quidfi:quidfi@localhost:5432/quidfi_test
+          DATABASE_URL_SYNC: postgresql+psycopg2://quidfi:quidfi@localhost:5432/quidfi_test
+          REDIS_URL: redis://localhost:6379/0
+        run: uv run pytest --cov=src/quidfi --cov-report=xml
+
+      - name: pip-audit
+        working-directory: backend
+        run: uv run pip-audit || true  # advisory; does not fail CI yet
+
+  frontend:
+    name: Frontend (lint + typecheck + test + build)
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: ESLint
+        working-directory: frontend
+        run: npm run lint
+
+      - name: TypeScript
+        working-directory: frontend
+        run: npm run typecheck
+
+      - name: Vitest
+        working-directory: frontend
+        run: npm test
+
+      - name: Build
+        working-directory: frontend
+        run: npm run build
+
+      - name: npm audit
+        working-directory: frontend
+        run: npm audit --audit-level=high || true  # advisory
+
+  docker-build:
+    name: Docker build check
+    runs-on: ubuntu-latest
+    needs: [backend, frontend]
+    if: github.ref == 'refs/heads/main'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate docker-compose
+        run: docker compose -f docker/docker-compose.yml config

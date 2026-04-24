@@ -1,0 +1,39 @@
+FROM python:3.12-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gcc \
+    libpq-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN groupadd --system --gid 10001 quidfi \
+    && useradd --system --uid 10001 --gid 10001 --create-home --home-dir /home/quidfi quidfi
+
+# Install uv for fast dependency install
+COPY --from=ghcr.io/astral-sh/uv:0.11.7 /uv /usr/local/bin/uv
+
+WORKDIR /app
+
+# Install dependencies first (layer-cached separately from source)
+COPY backend/pyproject.toml backend/.python-version ./
+RUN uv sync --no-dev --no-install-project
+
+# Copy source and Alembic migration files
+COPY backend/src/ ./src/
+COPY backend/alembic/ ./alembic/
+COPY backend/alembic.ini ./alembic.ini
+
+RUN chown -R quidfi:quidfi /app /home/quidfi
+
+ENV PYTHONPATH=/app/src
+ENV PYTHONDONTWRITEBYTECODE=1
+ENV PYTHONUNBUFFERED=1
+ENV HOME=/home/quidfi
+
+EXPOSE 8000
+
+USER quidfi
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"
+
+CMD ["/app/.venv/bin/uvicorn", "quidfi.main:app", "--host", "0.0.0.0", "--port", "8000"]

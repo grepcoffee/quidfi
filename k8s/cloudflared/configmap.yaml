@@ -1,0 +1,19 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cloudflared-config
+  namespace: quidfi
+data:
+  config.yml: |
+    # Fill in your tunnel ID after running:
+    #   cloudflared tunnel create quidfi
+    #   cloudflared tunnel route dns quidfi quidfi.foundryinitiative.com
+    tunnel: <TUNNEL_ID>
+    credentials-file: /etc/cloudflared/creds/credentials.json
+
+    ingress:
+      - hostname: quidfi.foundryinitiative.com
+        service: http://quidfi-frontend:80
+        originRequest:
+          noTLSVerify: true
+      - service: http_status:404
